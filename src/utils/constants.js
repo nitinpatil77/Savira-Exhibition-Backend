@@ -1,5 +1,16 @@
-// Product list, demo timelines and statuses live in shared/constants.mjs (used by frontend too).
-export { OTHER_PRODUCT, PRODUCTS, DEMO_TIMELINES, STATUSES } from '../../../shared/constants.mjs';
+// Product list, demo timelines, statuses, priorities etc. live in shared/constants.mjs (used by frontend too).
+export {
+  OTHER_PRODUCT,
+  PRODUCTS,
+  DEMO_TIMELINES,
+  STATUSES,
+  PRIORITIES,
+  LEAD_SOURCES,
+  USER_ROLES,
+  FOLLOW_UP_TYPES,
+  CONVERTED_STATUS,
+  CLOSED_STATUSES,
+} from '../../../shared/constants.mjs';
 
 export const EMAIL_STATUSES = ['pending', 'sent', 'failed', 'skipped'];
 

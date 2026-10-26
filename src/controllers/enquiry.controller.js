@@ -1,12 +1,22 @@
 import mongoose from 'mongoose';
+import Admin from '../models/Admin.js';
 import Enquiry from '../models/Enquiry.js';
 import AppError from '../utils/AppError.js';
 import logger from '../utils/logger.js';
-import { validateEnquiry, isIsoDate } from '../utils/validators.js';
+import { validateEnquiry, validateEnquiryUpdate, validateFollowUp, isIsoDate } from '../utils/validators.js';
 import { escapeRegex, formatDateTime, formatProducts } from '../utils/format.js';
-import { PRODUCTS, STATUSES, DUPLICATE_WINDOW_MS } from '../utils/constants.js';
+import {
+  PRODUCTS,
+  STATUSES,
+  PRIORITIES,
+  LEAD_SOURCES,
+  DUPLICATE_WINDOW_MS,
+  CONVERTED_STATUS,
+  CLOSED_STATUSES,
+} from '../utils/constants.js';
 import { nextEnquiryId } from '../services/enquiryId.service.js';
-import { sendVisitorThankYou, sendAdminNotification } from '../services/email.service.js';
+import { visibleTo } from '../utils/visibility.js';
+import { sendVisitorThankYou, sendAdminNotification, sendAssignmentEmail } from '../services/email.service.js';
 
 // How long the visitor waits for the thank-you email before we respond anyway.
 const EMAIL_WAIT_MS = 8000;
@@ -40,7 +50,7 @@ export async function createEnquiry(req, res) {
 
   let enquiry;
   try {
-    enquiry = await Enquiry.create({ ...data, enquiryId: await nextEnquiryId() });
+    enquiry = await Enquiry.create({ ...data, source: 'visitor', enquiryId: await nextEnquiryId() });
   } catch (err) {
     // Two identical requests raced past the check above.
     if (err.code === 11000 && err.keyPattern?.submissionKey) {
@@ -74,15 +84,67 @@ export async function createEnquiry(req, res) {
 
 const queryString = (value) => (typeof value === 'string' ? value.trim() : '');
 
-/** Builds a MongoDB filter from admin search/filter query params. */
-export function buildFilter(query) {
+/**
+ * Builds a MongoDB filter from search/filter query params, limited to the enquiries
+ * the logged-in `user` may see (staff: added by them or assigned to them).
+ */
+export function buildFilter(query, user) {
   const filter = {};
+  const and = [];
+  const visible = visibleTo(user);
+  if (Object.keys(visible).length) and.push(visible);
 
   const search = queryString(query.search).slice(0, 100);
   if (search) {
     const regex = new RegExp(escapeRegex(search), 'i');
-    filter.$or = [{ name: regex }, { companyName: regex }, { email: regex }, { contactNumber: regex }, { enquiryId: regex }];
+    and.push({
+      $or: [
+        { name: regex },
+        { companyName: regex },
+        { email: regex },
+        { contactNumber: regex },
+        { enquiryId: regex },
+        { designation: regex },
+        { companyLocation: regex },
+      ],
+    });
   }
+
+  const priority = queryString(query.priority);
+  if (PRIORITIES.includes(priority)) filter.priority = priority;
+  // Records created before priorities existed have no priority field at all.
+  else if (priority === 'none') and.push({ $or: [{ priority: '' }, { priority: { $exists: false } }] });
+
+  const source = queryString(query.source);
+  if (source === 'visitor') and.push({ $or: [{ source: 'visitor' }, { source: { $exists: false } }] });
+  else if (source === 'team') filter.source = { $in: ['card_scan', 'manual'] };
+  else if (Object.hasOwn(LEAD_SOURCES, source)) filter.source = source;
+
+  const addedBy = queryString(query.addedBy);
+  if (addedBy === 'me' && user) filter.createdBy = user._id;
+  else if (mongoose.isValidObjectId(addedBy)) filter.createdBy = new mongoose.Types.ObjectId(addedBy);
+
+  // Assignment: me | none (unassigned) | a user id
+  const assignedTo = queryString(query.assignedTo);
+  if (assignedTo === 'me' && user) filter.assignedTo = user._id;
+  else if (assignedTo === 'none') and.push({ $or: [{ assignedTo: null }, { assignedTo: { $exists: false } }] });
+  else if (mongoose.isValidObjectId(assignedTo)) filter.assignedTo = new mongoose.Types.ObjectId(assignedTo);
+
+  // Follow-ups (open leads only): due = planned for today or earlier, overdue = before today,
+  // upcoming = after today, none = no follow-up planned
+  const followUp = queryString(query.followUp);
+  if (['due', 'overdue', 'upcoming', 'none'].includes(followUp)) {
+    const startOfToday = new Date();
+    startOfToday.setHours(0, 0, 0, 0);
+    const endOfToday = new Date(startOfToday.getTime() + 24 * 60 * 60 * 1000 - 1);
+    and.push({ status: { $nin: CLOSED_STATUSES } });
+    if (followUp === 'due') filter.nextFollowUpAt = { $ne: null, $lte: endOfToday };
+    else if (followUp === 'overdue') filter.nextFollowUpAt = { $ne: null, $lt: startOfToday };
+    else if (followUp === 'upcoming') filter.nextFollowUpAt = { $gt: endOfToday };
+    else and.push({ $or: [{ nextFollowUpAt: null }, { nextFollowUpAt: { $exists: false } }] });
+  }
+
+  if (and.length) filter.$and = and;
 
   const product = queryString(query.product);
   if (PRODUCTS.includes(product)) filter.interestedProducts = product;
@@ -106,12 +168,13 @@ export function buildFilter(query) {
 }
 
 export async function listEnquiries(req, res) {
-  const filter = buildFilter(req.query);
+  const filter = buildFilter(req.query, req.admin);
   const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 20, 1), 100);
   const page = Math.max(parseInt(req.query.page, 10) || 1, 1);
 
   const [items, total] = await Promise.all([
     Enquiry.find(filter)
+      .select('-activities')
       .sort({ createdAt: -1 })
       .skip((page - 1) * limit)
       .limit(limit),
@@ -121,47 +184,139 @@ export async function listEnquiries(req, res) {
   res.json({ items, total, page, pages: Math.max(Math.ceil(total / limit), 1), limit });
 }
 
-function findByIdOr404(id) {
+/** The enquiry, if it exists and the user may see it (404 otherwise, so staff cannot probe other leads). */
+function findByIdOr404(id, user) {
   if (!mongoose.isValidObjectId(id)) throw new AppError(404, 'Enquiry not found');
-  return Enquiry.findById(id).then((enquiry) => {
+  return Enquiry.findOne({ _id: id, ...visibleTo(user) }).then((enquiry) => {
     if (!enquiry) throw new AppError(404, 'Enquiry not found');
     return enquiry;
   });
 }
 
 export async function getEnquiry(req, res) {
-  res.json({ enquiry: await findByIdOr404(req.params.id) });
+  res.json({ enquiry: await findByIdOr404(req.params.id, req.admin) });
 }
 
-export async function updateEnquiry(req, res) {
-  const status = typeof req.body?.status === 'string' ? req.body.status : '';
-  if (!STATUSES.includes(status)) {
-    throw new AppError(400, 'Invalid status', { status: `Status must be one of: ${STATUSES.join(', ')}` });
-  }
+const activity = (kind, user, fields = {}) => ({ kind, by: user._id, byName: user.name, at: new Date(), ...fields });
 
-  let enquiry = await findByIdOr404(req.params.id);
-  const previous = enquiry.status;
-  if (previous !== status) {
-    // Update only the status, so older records stay editable even if the product list has changed since.
-    enquiry = await Enquiry.findByIdAndUpdate(enquiry._id, { status }, { returnDocument: 'after', runValidators: true });
-    logger.info(`Status update ${enquiry.enquiryId}: ${previous} -> ${status} by ${req.admin.email}`);
+const sameDay = (a, b) => (a ? new Date(a).getTime() : null) === (b ? new Date(b).getTime() : null);
+
+/**
+ * Builds the MongoDB update for status / priority / next follow-up changes, recording each
+ * status and priority change in the lead's history. Returns null when nothing changes.
+ */
+function changeUpdate(enquiry, data, user) {
+  const set = {};
+  const history = [];
+  if (data.status !== undefined && data.status !== enquiry.status) {
+    set.status = data.status;
+    history.push(activity('status', user, { text: `Status: ${enquiry.status} → ${data.status}` }));
+    // Conversion date: set when a lead becomes Converted, cleared if it is moved back.
+    if (data.status === CONVERTED_STATUS) set.convertedAt = new Date();
+    else if (enquiry.status === CONVERTED_STATUS) set.convertedAt = null;
+    // Nothing to follow up once a lead is won or closed.
+    if (CLOSED_STATUSES.includes(data.status)) set.nextFollowUpAt = null;
+  }
+  if (data.priority !== undefined && data.priority !== (enquiry.priority || '')) {
+    set.priority = data.priority;
+    history.push(activity('priority', user, { text: `Priority: ${enquiry.priority || 'Not set'} → ${data.priority || 'Not set'}` }));
+  }
+  if (data.nextFollowUpAt !== undefined && !sameDay(data.nextFollowUpAt, enquiry.nextFollowUpAt) && set.nextFollowUpAt === undefined) {
+    set.nextFollowUpAt = data.nextFollowUpAt;
+  }
+  if (!Object.keys(set).length) return null;
+  return { $set: set, ...(history.length && { $push: { activities: { $each: history } } }) };
+}
+
+/** PUT /api/enquiries/:id  { status?, priority?, nextFollowUpAt? } */
+export async function updateEnquiry(req, res) {
+  const { data, errors } = validateEnquiryUpdate(req.body);
+  if (errors) throw new AppError(400, 'Invalid update', errors);
+
+  let enquiry = await findByIdOr404(req.params.id, req.admin);
+  const update = changeUpdate(enquiry, data, req.admin);
+  if (update) {
+    // Update only these fields, so older records stay editable even if the product list has changed since.
+    enquiry = await Enquiry.findByIdAndUpdate(enquiry._id, update, { returnDocument: 'after', runValidators: true });
+    logger.info(`Update ${enquiry.enquiryId}: ${Object.keys(update.$set).join(', ')} by ${req.admin.email}`);
   }
   res.json({ enquiry });
+}
+
+/** POST /api/enquiries/:id/follow-ups  { type, text, nextFollowUpAt?, status? } */
+export async function addFollowUp(req, res) {
+  const { data, errors } = validateFollowUp(req.body);
+  if (errors) throw new AppError(400, 'Please correct the highlighted fields.', errors);
+
+  const enquiry = await findByIdOr404(req.params.id, req.admin);
+  const now = new Date();
+  const update = changeUpdate(enquiry, { status: data.status, nextFollowUpAt: data.nextFollowUpAt }, req.admin) || {};
+  update.$set = { ...update.$set, lastFollowUpAt: now };
+  update.$inc = { followUpCount: 1 };
+  const entry = activity('follow_up', req.admin, { type: data.type, text: data.text, at: now });
+  // The follow-up goes first in the history, then any status change it caused.
+  update.$push = { activities: { $each: [entry, ...(update.$push?.activities.$each || [])] } };
+
+  const updated = await Enquiry.findByIdAndUpdate(enquiry._id, update, { returnDocument: 'after', runValidators: true });
+  logger.info(`Follow-up on ${updated.enquiryId} (${data.type}) by ${req.admin.email}${data.status ? `, status ${data.status}` : ''}`);
+  res.status(201).json({ enquiry: updated });
+}
+
+/**
+ * PUT /api/enquiries/assign (admins)  { ids: [...], assignedTo: userId | '' }
+ * Assigns leads to a team member ('' = unassign) and emails them the list.
+ */
+export async function assignEnquiries(req, res) {
+  const ids = Array.isArray(req.body?.ids) ? [...new Set(req.body.ids.filter((id) => mongoose.isValidObjectId(id)))] : [];
+  if (!ids.length) throw new AppError(400, 'Select at least one enquiry');
+  if (ids.length > 500) throw new AppError(400, 'Assign at most 500 enquiries at a time');
+
+  const target = req.body?.assignedTo || '';
+  let user = null;
+  if (target) {
+    user = mongoose.isValidObjectId(target) ? await Admin.findById(target) : null;
+    if (!user || !user.active) throw new AppError(400, 'Please choose an active team member');
+  }
+
+  const filter = { _id: { $in: ids }, assignedTo: user ? { $ne: user._id } : { $ne: null } };
+  const leads = await Enquiry.find(filter).select('enquiryId name companyName priority').lean();
+  if (leads.length) {
+    await Enquiry.updateMany(filter, {
+      $set: { assignedTo: user?._id || null, assignedToName: user?.name || '', assignedAt: user ? new Date() : null },
+      $push: { activities: activity('assignment', req.admin, { text: user ? `Assigned to ${user.name}` : 'Unassigned' }) },
+    });
+    logger.info(`${leads.length} enquiries ${user ? `assigned to ${user.email}` : 'unassigned'} by ${req.admin.email}`);
+    if (user && !user._id.equals(req.admin._id)) sendAssignmentEmail(user, leads, req.admin);
+  }
+  res.json({ updated: leads.length });
 }
 
 const CSV_COLUMNS = [
   ['Enquiry ID', (e) => e.enquiryId],
   ['Date', (e) => formatDateTime(e.createdAt)],
+  ['Priority', (e) => e.priority],
   ['Name', (e) => e.name],
+  ['Designation', (e) => e.designation],
   ['Email', (e) => e.email],
   ['Contact Number', (e) => e.contactNumber],
+  ['Alternate Number', (e) => e.alternateNumber],
   ['Company Name', (e) => e.companyName],
   ['Company Location', (e) => e.companyLocation],
+  ['Address', (e) => e.address],
+  ['Website', (e) => e.website],
   ['Interested Products', (e) => formatProducts(e)],
   ['Demo/Trial', (e) => (e.interestedInDemo ? 'Yes' : 'No')],
   ['Expected Timeline', (e) => e.demoTimeline],
   ['Additional Requirements', (e) => e.additionalMessage],
   ['Status', (e) => e.status],
+  ['Source', (e) => LEAD_SOURCES[e.source || 'visitor']],
+  ['Added By', (e) => e.createdByName],
+  ['Assigned To', (e) => e.assignedToName],
+  ['Follow-ups', (e) => e.followUpCount || 0],
+  ['Last Follow-up', (e) => (e.lastFollowUpAt ? formatDateTime(e.lastFollowUpAt) : '')],
+  ['Latest Follow-up Note', (e) => [...(e.activities || [])].reverse().find((a) => a.kind === 'follow_up')?.text || ''],
+  ['Next Follow-up', (e) => (e.nextFollowUpAt ? formatDateTime(e.nextFollowUpAt).slice(0, 10) : '')],
+  ['Converted On', (e) => (e.convertedAt ? formatDateTime(e.convertedAt) : '')],
 ];
 
 function csvCell(value) {
@@ -172,7 +327,7 @@ function csvCell(value) {
 }
 
 export async function exportEnquiries(req, res) {
-  const enquiries = await Enquiry.find(buildFilter(req.query)).sort({ createdAt: -1 }).lean();
+  const enquiries = await Enquiry.find(buildFilter(req.query, req.admin)).sort({ createdAt: -1 }).lean();
 
   const lines = [
     CSV_COLUMNS.map(([header]) => csvCell(header)).join(','),

@@ -12,6 +12,16 @@ export const enquiryLimiter = rateLimit({
   message: json('Too many submissions from this network. Please try again in a few minutes.'),
 });
 
+// Card scans per user (each AI scan has a small cost). Runs after requireAuth.
+export const scanLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 150,
+  standardHeaders: 'draft-7',
+  legacyHeaders: false,
+  keyGenerator: (req) => `user-${req.admin._id}`,
+  message: json('Too many card scans in a short time. Please wait a few minutes.'),
+});
+
 export const loginLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
   limit: 10,

@@ -94,7 +94,9 @@ export function sendVisitorThankYou(enquiry) {
   const inline = labels.length <= MAX_INLINE_PRODUCTS;
   const demo = demoSentence(enquiry);
 
-  const textInterest = inline
+  const textInterest = !labels.length
+    ? 'Thank you for visiting Savira Systek and for taking the time to connect with our team.'
+    : inline
     ? `Thank you for visiting Savira Systek and for showing interest in ${joinWithAnd(labels)}.`
     : `Thank you for visiting Savira Systek and for showing interest in the following solutions:\n${labels.map((l) => `  - ${l}`).join('\n')}`;
 
@@ -112,7 +114,9 @@ Regards,
 
 ${BRAND_SIGNATURE}`;
 
-  const htmlInterest = inline
+  const htmlInterest = !labels.length
+    ? '<p>Thank you for visiting Savira Systek and for taking the time to connect with our team.</p>'
+    : inline
     ? `<p>Thank you for visiting Savira Systek and for showing interest in <strong>${escapeHtml(joinWithAnd(labels))}</strong>.</p>`
     : `<p>Thank you for visiting Savira Systek and for showing interest in the following solutions:</p>
     <ul style="margin:0 0 16px;padding-left:20px;">${labels.map((l) => `<li>${escapeHtml(l)}</li>`).join('')}</ul>`;
@@ -186,4 +190,34 @@ export function sendAdminNotification(enquiry) {
     },
     `admin-notification ${enquiry.enquiryId}`,
   );
+}
+
+/** Tells a team member which leads were just assigned to them. Never throws. */
+export function sendAssignmentEmail(user, leads, assignedBy) {
+  const count = leads.length;
+  const subject = count === 1 ? `Lead assigned to you: ${leads[0].name}` : `${count} leads assigned to you`;
+  const label = (l) => `${l.enquiryId} – ${l.name}${l.companyName ? `, ${l.companyName}` : ''}${l.priority ? ` (${l.priority})` : ''}`;
+  const shown = leads.slice(0, 50);
+  const more = count > shown.length ? `\n…and ${count - shown.length} more` : '';
+
+  const text = `Hi ${user.name},
+
+${assignedBy.name} has assigned ${count === 1 ? 'a lead' : `${count} leads`} to you for follow-up:
+
+${shown.map((l) => `- ${label(l)}`).join('\n')}${more}
+
+Please log your follow-ups in the Savira exhibition portal (Enquiries > Assigned to me).
+
+${BRAND_SIGNATURE}`;
+
+  const html = layout(
+    `<p>Hi ${escapeHtml(user.name)},</p>
+    <p>${escapeHtml(assignedBy.name)} has assigned ${count === 1 ? 'a lead' : `<strong>${count} leads</strong>`} to you for follow-up:</p>
+    <ul style="margin:0 0 16px;padding-left:20px;">${shown.map((l) => `<li>${escapeHtml(label(l))}</li>`).join('')}</ul>
+    ${more ? `<p>…and ${count - shown.length} more.</p>` : ''}
+    <p>Please log your follow-ups in the Savira exhibition portal (<strong>Enquiries → Assigned to me</strong>).</p>`,
+    subject,
+  );
+
+  return send({ to: user.email, subject, text, html }, `assignment to ${user.email}`);
 }

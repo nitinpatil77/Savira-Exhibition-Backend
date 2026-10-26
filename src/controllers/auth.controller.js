@@ -14,9 +14,14 @@ export async function login(req, res) {
 
   const admin = await Admin.findOne({ email }).select('+password');
   if (!admin || !(await admin.comparePassword(password))) {
-    logger.warn(`Admin login failed for ${email} from ${req.ip}`);
+    logger.warn(`Login failed for ${email} from ${req.ip}`);
     throw new AppError(401, 'Invalid email or password');
   }
+  if (!admin.active) {
+    logger.warn(`Login refused for deactivated user ${email} from ${req.ip}`);
+    throw new AppError(401, 'This account has been deactivated. Please contact your admin.');
+  }
+  await Admin.updateOne({ _id: admin._id }, { lastLoginAt: new Date() });
 
   const token = jwt.sign({ sub: admin._id.toString(), role: admin.role }, env.jwtSecret, {
     expiresIn: env.jwtExpiresIn,
@@ -24,7 +29,7 @@ export async function login(req, res) {
   const { exp } = jwt.decode(token);
 
   res.cookie(AUTH_COOKIE, token, { ...authCookieOptions, expires: new Date(exp * 1000) });
-  logger.info(`Admin login: ${admin.email} from ${req.ip}`);
+  logger.info(`Login: ${admin.email} (${admin.role}) from ${req.ip}`);
   res.json({ admin: toPublicAdmin(admin) });
 }
 

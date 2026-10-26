@@ -1,4 +1,4 @@
-// Creates the first admin user (or resets the password of an existing one).
+// Creates an admin user (or resets the password of an existing one). Staff users are added in the app (Users page).
 // Usage: npm run seed:admin
 import readline from 'node:readline';
 import mongoose from 'mongoose';
@@ -73,17 +73,19 @@ async function main() {
 
   const existing = await Admin.findOne({ email });
   if (existing) {
-    const answer = await ask(`An admin with ${email} already exists. Update name and password? (y/N): `);
+    const answer = await ask(`A user with ${email} already exists. Make them an active admin and update name and password? (y/N): `);
     if (answer.toLowerCase() !== 'y') {
       console.log('No changes made.');
       return;
     }
     existing.name = name;
+    existing.role = 'admin';
+    existing.active = true;
     existing.password = password; // hashed by the model's pre-save hook
     await existing.save();
     console.log(`\nAdmin ${email} updated.`);
   } else {
-    await Admin.create({ name, email, password }); // hashed by the model's pre-save hook
+    await Admin.create({ name, email, password, role: 'admin' }); // hashed by the model's pre-save hook
     console.log(`\nAdmin ${email} created.`);
   }
 }

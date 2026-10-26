@@ -3,6 +3,7 @@ import mongoose from 'mongoose';
 import app from './app.js';
 import { connectDB } from './config/db.js';
 import { verifyEmailTransport } from './services/email.service.js';
+import { cardScanMode, cleanupTempImages, warmUpCardScanner } from './services/cardScan.service.js';
 import logger from './utils/logger.js';
 
 process.on('unhandledRejection', (reason) => {
@@ -15,6 +16,10 @@ const server = app.listen(env.port, () => {
 
 connectDB();
 verifyEmailTransport();
+logger.info(`Card scanning: ${cardScanMode()} (photos in ${env.uploadDir})`);
+warmUpCardScanner();
+cleanupTempImages();
+setInterval(cleanupTempImages, 6 * 60 * 60 * 1000).unref();
 
 async function shutdown(signal) {
   logger.info(`${signal} received, shutting down`);

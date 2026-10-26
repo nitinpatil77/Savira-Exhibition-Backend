@@ -32,6 +32,16 @@ const env = {
     .map((url) => url.trim().replace(/\/$/, ''))
     .filter(Boolean),
   trustProxy: process.env.TRUST_PROXY ? Number(process.env.TRUST_PROXY) : 1,
+  // Local/standalone deployment (no Nginx): the API also serves frontend/dist over plain HTTP.
+  serveFrontend: process.env.SERVE_FRONTEND === 'true',
+  // Business card photos (relative paths are relative to the backend folder)
+  uploadDir: path.resolve(__dirname, '../..', process.env.UPLOAD_DIR || 'uploads'),
+  cardScan: {
+    // auto: AI when ANTHROPIC_API_KEY is set (offline OCR if the AI call fails), ai: AI only, offline: OCR only
+    engine: ['auto', 'ai', 'offline'].includes(process.env.CARD_SCAN_ENGINE) ? process.env.CARD_SCAN_ENGINE : 'auto',
+    hasApiKey: Boolean(process.env.ANTHROPIC_API_KEY),
+    model: process.env.CARD_SCAN_MODEL || 'claude-opus-5-5',
+  },
   smtp: {
     host: process.env.SMTP_HOST,
     port: Number(process.env.SMTP_PORT) || 587,
