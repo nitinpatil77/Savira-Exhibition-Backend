@@ -5,6 +5,7 @@ import {
   exportEnquiries,
   getEnquiry,
   updateEnquiry,
+  updateContact,
   addFollowUp,
   assignEnquiries,
 } from '../controllers/enquiry.controller.js';
@@ -25,6 +26,8 @@ router.put('/assign', requireAuth, requireRole('admin'), assignEnquiries);
 router.get('/:id', requireAuth, getEnquiry);
 router.get('/:id/card', requireAuth, getCardImage);
 router.put('/:id', requireAuth, updateEnquiry);
+// Admins: any enquiry; staff: the ones they added or were assigned (enforced in the controller)
+router.put('/:id/contact', requireAuth, updateContact);
 router.post('/:id/follow-ups', requireAuth, addFollowUp);
 
 export default router;

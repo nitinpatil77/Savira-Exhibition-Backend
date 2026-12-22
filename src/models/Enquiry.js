@@ -10,9 +10,9 @@ import {
 } from '../utils/constants.js';
 
 // One entry in a lead's history: a follow-up logged by a team member, or an automatic
-// record of a status / priority / assignment change.
+// record of a status / priority / assignment / contact details change.
 const activitySchema = new mongoose.Schema({
-  kind: { type: String, enum: ['follow_up', 'status', 'priority', 'assignment'], required: true },
+  kind: { type: String, enum: ['follow_up', 'status', 'priority', 'assignment', 'contact'], required: true },
   type: { type: String, enum: ['', ...FOLLOW_UP_TYPES], default: '' }, // follow-ups only
   text: { type: String, trim: true, maxlength: 2000, default: '' },
   by: { type: mongoose.Schema.Types.ObjectId, ref: 'Admin' },

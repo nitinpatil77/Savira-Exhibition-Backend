@@ -99,13 +99,10 @@ const optionalText = (errors, field, value, label, max) => {
 export const CARD_IMAGE_REGEX = /^[a-f0-9]{32}\.(jpg|png|webp)$/;
 
 /**
- * Validates a lead added by a team member (business card scan or manual entry).
- * Only the name, one way to contact and a priority are required, because a visiting card
- * rarely has everything.
+ * Contact details of a lead, shared by new team leads and contact edits.
+ * Only the name and one way to contact are required. Adds problems to `errors`.
  */
-export function validateLead(body = {}) {
-  const errors = {};
-
+function contactFields(body, errors) {
   const name = clean(body.name);
   const email = clean(body.email).toLowerCase();
   const contactNumber = clean(body.contactNumber);
@@ -115,7 +112,6 @@ export function validateLead(body = {}) {
   const companyLocation = clean(body.companyLocation);
   const address = clean(body.address);
   const website = clean(body.website);
-  const additionalMessage = typeof body.additionalMessage === 'string' ? body.additionalMessage.trim() : '';
 
   requiredText(errors, 'name', name, 'Name', { min: 2, max: 100 });
   if (email && (email.length > 254 || !EMAIL_REGEX.test(email))) errors.email = 'Please enter a valid email address';
@@ -129,6 +125,27 @@ export function validateLead(body = {}) {
   optionalText(errors, 'companyLocation', companyLocation, 'City / location', 150);
   optionalText(errors, 'address', address, 'Address', 400);
   optionalText(errors, 'website', website, 'Website', 200);
+
+  return { name, email, contactNumber, alternateNumber, designation, companyName, companyLocation, address, website };
+}
+
+/** Edited contact details of an existing enquiry (all contact fields are sent). */
+export function validateContactUpdate(body = {}) {
+  const errors = {};
+  const data = contactFields(body, errors);
+  return Object.keys(errors).length ? { errors } : { data };
+}
+
+/**
+ * Validates a lead added by a team member (business card scan or manual entry).
+ * Only the name, one way to contact and a priority are required, because a visiting card
+ * rarely has everything.
+ */
+export function validateLead(body = {}) {
+  const errors = {};
+
+  const contact = contactFields(body, errors);
+  const additionalMessage = typeof body.additionalMessage === 'string' ? body.additionalMessage.trim() : '';
   if (additionalMessage.length > 2000) errors.additionalMessage = 'Notes must be at most 2000 characters';
 
   const priority = clean(body.priority);
@@ -163,15 +180,7 @@ export function validateLead(body = {}) {
 
   return {
     data: {
-      name,
-      email,
-      contactNumber,
-      alternateNumber,
-      designation,
-      companyName,
-      companyLocation,
-      address,
-      website,
+      ...contact,
       interestedProducts,
       otherProduct,
       interestedInDemo,

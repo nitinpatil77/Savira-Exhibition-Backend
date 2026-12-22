@@ -3,7 +3,13 @@ import Admin from '../models/Admin.js';
 import Enquiry from '../models/Enquiry.js';
 import AppError from '../utils/AppError.js';
 import logger from '../utils/logger.js';
-import { validateEnquiry, validateEnquiryUpdate, validateFollowUp, isIsoDate } from '../utils/validators.js';
+import {
+  validateEnquiry,
+  validateEnquiryUpdate,
+  validateContactUpdate,
+  validateFollowUp,
+  isIsoDate,
+} from '../utils/validators.js';
 import { escapeRegex, formatDateTime, formatProducts } from '../utils/format.js';
 import {
   PRODUCTS,
@@ -239,6 +245,43 @@ export async function updateEnquiry(req, res) {
     // Update only these fields, so older records stay editable even if the product list has changed since.
     enquiry = await Enquiry.findByIdAndUpdate(enquiry._id, update, { returnDocument: 'after', runValidators: true });
     logger.info(`Update ${enquiry.enquiryId}: ${Object.keys(update.$set).join(', ')} by ${req.admin.email}`);
+  }
+  res.json({ enquiry });
+}
+
+const CONTACT_LABELS = {
+  name: 'Name',
+  designation: 'Designation',
+  email: 'Email',
+  contactNumber: 'Contact number',
+  alternateNumber: 'Alternate number',
+  companyName: 'Company',
+  companyLocation: 'Location',
+  website: 'Website',
+  address: 'Address',
+};
+
+/**
+ * PUT /api/enquiries/:id/contact  { name, email, contactNumber, ... }
+ * Corrects the contact details. Admins can edit any enquiry, staff the ones they can see
+ * (added by them or assigned to them). Old and new values are kept in the lead's history.
+ */
+export async function updateContact(req, res) {
+  const { data, errors } = validateContactUpdate(req.body);
+  if (errors) throw new AppError(400, 'Please correct the highlighted fields.', errors);
+
+  let enquiry = await findByIdOr404(req.params.id, req.admin);
+  const set = Object.fromEntries(Object.entries(data).filter(([field, value]) => value !== (enquiry[field] || '')));
+  const fields = Object.keys(set);
+  if (fields.length) {
+    const changes = fields.map((f) => `${CONTACT_LABELS[f]}: ${enquiry[f] || '(empty)'} → ${set[f] || '(empty)'}`);
+    const text = `Contact details edited. ${changes.join('; ')}`.slice(0, 2000);
+    enquiry = await Enquiry.findByIdAndUpdate(
+      enquiry._id,
+      { $set: set, $push: { activities: activity('contact', req.admin, { text }) } },
+      { returnDocument: 'after', runValidators: true },
+    );
+    logger.info(`Contact details of ${enquiry.enquiryId} edited (${fields.join(', ')}) by ${req.admin.email}`);
   }
   res.json({ enquiry });
 }
